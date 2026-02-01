@@ -1,171 +1,161 @@
 from fastapi import FastAPI, Header, HTTPException
 from dotenv import load_dotenv
-import os
-import re
-import requests
+import os, re, requests, random
 
 load_dotenv()
-
 app = FastAPI(title="Agentic Honey-Pot API")
 
 API_KEY = os.getenv("API_KEY")
 
 # =========================
-# API KEY CHECK
+# SECURITY
 # =========================
-def verify_api_key(x_api_key: str):
+def verify_api_key(x_api_key):
     if x_api_key != API_KEY:
         raise HTTPException(status_code=401, detail="Invalid API Key")
 
 # =========================
-# IN-MEMORY SESSION STORE
+# SESSION MEMORY
 # =========================
 SESSIONS = {}
 
 # =========================
-# INTENT DETECTION (SEMANTIC RULES)
+# INTENT DETECTION (PHRASES)
 # =========================
 INTENT_RULES = {
-    "THREAT": ["blocked", "suspended", "legal", "arrest"],
-    "PAYMENT_REQUEST": ["pay", "transfer", "send", "upi"],
-    "LINK_REDIRECTION": ["http", "click", "link"],
-    "CREDENTIAL_REQUEST": ["otp", "password", "verify"]
+    "THREAT": ["account blocked", "account suspended", "legal action", "arrest"],
+    "PAYMENT": ["send money", "transfer", "pay immediately", "upi transfer"],
+    "CREDENTIAL": ["share otp", "send otp", "verify account"],
+    "LINK": ["click this link", "open the link"]
 }
 
-def detect_intents(text: str):
+def detect_intents(text):
     text = text.lower()
-    intents = []
-    for intent, keywords in INTENT_RULES.items():
-        if any(k in text for k in keywords):
-            intents.append(intent)
-    return list(set(intents))
+    return [i for i, phrases in INTENT_RULES.items() if any(p in text for p in phrases)]
 
 # =========================
-# AGENT STATE MACHINE
+# AGENT STATE
 # =========================
-def get_agent_state(history_len: int):
-    if history_len <= 1:
-        return "START"
-    elif history_len <= 3:
-        return "CONFUSED"
-    elif history_len <= 5:
-        return "TRUSTING"
-    elif history_len <= 7:
-        return "COOPERATIVE"
-    else:
-        return "EXTRACTION"
+def agent_state(turn):
+    if turn <= 1: return "START"
+    if turn <= 3: return "CONFUSED"
+    if turn <= 5: return "TRUSTING"
+    if turn <= 7: return "COOPERATIVE"
+    return "EXTRACTION"
 
 # =========================
-# AGENT REPLIES
+# PERSONA + MEMORY REPLIES
 # =========================
-def agent_reply(state: str):
-    responses = {
-        "START": "Hello, I just received this message. What happened?",
-        "CONFUSED": "I’m confused 😟 why is my account blocked?",
-        "TRUSTING": "Okay… I don’t want any issues. Please guide me.",
-        "COOPERATIVE": "You mentioned payment. Where exactly should I send it?",
-        "EXTRACTION": "Can you resend all details once again so I don’t make a mistake?"
+def agent_reply(state, memory):
+    persona = {
+        "START": [
+            "Hello, I just received this message. What is this about?",
+            "Hi, I’m not sure why I got this. Can you explain?"
+        ],
+        "CONFUSED": [
+            "I’m really confused. Why is my account being blocked?",
+            "This sounds serious… what exactly happened?"
+        ],
+        "TRUSTING": [
+            "Okay… I don’t want problems. Please guide me properly.",
+            "Alright, I’ll follow your steps."
+        ],
+        "COOPERATIVE": [
+            "You mentioned payment earlier. Where should I send it?",
+            "How exactly do I complete this process?"
+        ],
+        "EXTRACTION": [
+            "You said this is urgent. Can you send all details again?",
+            "Please resend everything once more so I don’t mess up."
+        ]
     }
-    return responses.get(state, "Please explain clearly.")
+
+    # 🧠 Memory injection
+    if memory.get("claimedBank"):
+        persona["EXTRACTION"].append(
+            f"You said this is related to {memory['claimedBank']}. Can you confirm again?"
+        )
+
+    return random.choice(persona[state])
 
 # =========================
 # INTELLIGENCE EXTRACTION
 # =========================
-def extract_intelligence(text: str, intents: list):
+def extract_info(text):
     return {
         "bankAccounts": re.findall(r"\b\d{9,18}\b", text),
         "upiIds": re.findall(r"\b[\w.-]+@[\w.-]+\b", text),
         "phishingLinks": re.findall(r"https?://\S+", text),
-        "phoneNumbers": re.findall(r"\+91\d{10}", text),
-        "suspiciousKeywords": [i.lower() for i in intents]
+        "phoneNumbers": re.findall(r"\+91\d{10}", text)
     }
 
-def deduplicate_intelligence(data: dict):
-    return {k: list(set(v)) for k, v in data.items()}
+def dedup(d): return {k: list(set(v)) for k,v in d.items()}
 
 # =========================
-# FINAL CALLBACK (MANDATORY)
+# FINAL CALLBACK
 # =========================
-def send_final_callback(session_id, intelligence, total_msgs):
+def send_final(session_id, intel, turns):
     payload = {
         "sessionId": session_id,
         "scamDetected": True,
-        "totalMessagesExchanged": total_msgs,
-        "extractedIntelligence": intelligence,
-        "agentNotes": "Threat-based payment redirection scam detected"
+        "totalMessagesExchanged": turns,
+        "extractedIntelligence": intel,
+        "agentNotes": "Adaptive multi-turn scam engagement with intelligence extraction"
     }
-
     try:
         requests.post(
             "https://hackathon.guvi.in/api/updateHoneyPotFinalResult",
             json=payload,
             timeout=5
         )
-    except Exception:
-        pass
+    except: pass
 
 # =========================
-# MAIN API ENDPOINT (⚠️ PATH FIXED)
+# MAIN ENDPOINT
 # =========================
 @app.post("/honeypot")
 def honeypot(payload: dict, x_api_key: str = Header(None)):
     verify_api_key(x_api_key)
 
-    session_id = payload.get("sessionId", "default-session")
-    message_text = payload["message"]["text"]
+    session_id = payload["sessionId"]
+    msg = payload["message"]
+    text = msg["text"]
+    sender = msg.get("sender", "scammer")
     history = payload.get("conversationHistory", [])
 
-    # Init session memory
     if session_id not in SESSIONS:
         SESSIONS[session_id] = {
-            "intelligence": {
-                "bankAccounts": [],
-                "upiIds": [],
-                "phishingLinks": [],
-                "phoneNumbers": [],
-                "suspiciousKeywords": []
-            }
+            "intel": {"bankAccounts": [], "upiIds": [], "phishingLinks": [], "phoneNumbers": []},
+            "memory": {}
         }
 
-    # Detect intents
-    intents = detect_intents(message_text)
-    scam_detected = len(intents) > 0
+    intents = detect_intents(text) if sender == "scammer" else []
+    scam = bool(intents)
 
-    # Extract intelligence incrementally
-    extracted = extract_intelligence(message_text, intents)
-    for key in extracted:
-        SESSIONS[session_id]["intelligence"][key].extend(extracted[key])
+    # 🧠 Memory capture
+    if "sbi" in text.lower(): SESSIONS[session_id]["memory"]["claimedBank"] = "SBI"
+    if "hdfc" in text.lower(): SESSIONS[session_id]["memory"]["claimedBank"] = "HDFC"
 
-    # Deduplicate session intelligence
-    SESSIONS[session_id]["intelligence"] = deduplicate_intelligence(
-        SESSIONS[session_id]["intelligence"]
-    )
+    if scam:
+        extracted = extract_info(text)
+        for k in extracted:
+            SESSIONS[session_id]["intel"][k].extend(extracted[k])
+        SESSIONS[session_id]["intel"] = dedup(SESSIONS[session_id]["intel"])
 
-    intelligence = SESSIONS[session_id]["intelligence"]
+    turns = len(history) + 1
+    state = agent_state(turns)
+    reply = agent_reply(state, SESSIONS[session_id]["memory"]) if scam else None
 
-    history_len = len(history) + 1
-    state = get_agent_state(history_len)
-
-    reply = agent_reply(state) if scam_detected else "Please explain clearly."
-
-    # STOP CONDITION → FINAL CALLBACK
-    stop = (
-        scam_detected and
-        history_len >= 6 and
-        any(len(v) > 0 for v in intelligence.values())
-    )
-
+    stop = scam and turns >= 7 and any(SESSIONS[session_id]["intel"].values())
     if stop:
-        send_final_callback(session_id, intelligence, history_len)
+        send_final(session_id, SESSIONS[session_id]["intel"], turns)
 
     return {
         "status": "success",
-        "scamDetected": scam_detected,
+        "scamDetected": scam,
         "detectedIntents": intents,
         "agentReply": reply,
-        "engagementMetrics": {
-            "totalMessagesExchanged": history_len
-        },
-        "extractedIntelligence": intelligence,
+        "engagementMetrics": {"totalMessagesExchanged": turns},
+        "extractedIntelligence": SESSIONS[session_id]["intel"],
         "agentNotes": f"Agent state: {state}"
     }
