@@ -21,14 +21,34 @@ def verify_api_key(x_api_key):
 SESSIONS = {}
 
 # =========================
-# INTENT DETECTION
+# INTENT DETECTION (IMPROVED)
 # =========================
 INTENT_RULES = {
-    "THREAT": ["account blocked", "account suspended", "legal action", "arrest"],
-    "PAYMENT": ["send money", "transfer", "pay immediately", "upi transfer"],
-    "CREDENTIAL": ["share otp", "send otp", "verify account"],
-    "LINK": ["click this link", "open the link"]
+    "THREAT": [
+        "account block", "blocked", "suspended", "deactivated",
+        "legal action", "arrest", "fir", "police",
+        "will be blocked", "blocked today"
+    ],
+    "URGENCY": [
+        "urgent", "immediately", "within", "today",
+        "24 hours", "now", "final warning"
+    ],
+    "PAYMENT": [
+        "pay", "payment", "send money", "transfer",
+        "upi", "upi id", "google pay", "phonepe", "paytm",
+        "₹", "rs", "amount"
+    ],
+    "CREDENTIAL": [
+        "otp", "pin", "password", "verify",
+        "kyc", "cvv", "account details"
+    ],
+    "LINK": [
+        "http://", "https://", "bit.ly", "tinyurl",
+        "verify", "login", "update"
+    ]
 }
+
+HIGH_RISK_INTENTS = {"THREAT", "PAYMENT", "CREDENTIAL"}
 
 def detect_intents(text: str):
     text = text.lower()
@@ -49,7 +69,7 @@ def agent_state(turn: int):
     return "EXTRACTION"
 
 # =========================
-# PERSONA + MEMORY REPLIES (🔥 EXPANDED)
+# PERSONA + MEMORY REPLIES
 # =========================
 def agent_reply(state: str, memory: dict):
     persona = {
@@ -85,7 +105,6 @@ def agent_reply(state: str, memory: dict):
         ]
     }
 
-    # 🧠 Memory-based personalization (ADDITIVE ONLY)
     if memory.get("claimedBank"):
         persona["TRUSTING"].append(
             f"You said this is related to {memory['claimedBank']}. Is that correct?"
@@ -131,13 +150,12 @@ def send_final(session_id, intel, turns):
         pass
 
 # =========================
-# MAIN ENDPOINT (GUVI SAFE)
+# MAIN ENDPOINT
 # =========================
 @app.post("/honeypot")
 def honeypot(payload: Optional[dict] = None, x_api_key: str = Header(None)):
     verify_api_key(x_api_key)
 
-    # Tester-safe empty body
     if payload is None:
         payload = {
             "sessionId": "tester-session",
@@ -163,9 +181,12 @@ def honeypot(payload: Optional[dict] = None, x_api_key: str = Header(None)):
         }
 
     intents = detect_intents(text) if sender == "scammer" else []
-    scam = bool(intents)
 
-    # Memory capture
+    scam = (
+        any(i in HIGH_RISK_INTENTS for i in intents)
+        and len(intents) >= 2
+    )
+
     if "sbi" in text.lower():
         SESSIONS[session_id]["memory"]["claimedBank"] = "SBI"
     if "hdfc" in text.lower():
@@ -189,7 +210,10 @@ def honeypot(payload: Optional[dict] = None, x_api_key: str = Header(None)):
         "status": "success",
         "scamDetected": scam,
         "detectedIntents": intents,
-        "agentReply": reply,
+        "agentReply": reply or (
+            "Please explain this message. I am not aware of any such issue."
+            if scam else None
+        ),
         "engagementMetrics": {
             "totalMessagesExchanged": turns
         },
